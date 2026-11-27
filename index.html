@@ -1,185 +1,51 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<meta name="theme-color" content="#111827">
-<title>原生高分辨率无损相机</title>
-<style>
-:root{color-scheme:dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
-*{box-sizing:border-box}body{margin:0;background:#0b1020;color:#f3f4f6}
-main{max-width:760px;margin:auto;padding:18px}
-h1{font-size:22px;margin:4px 0 8px}.sub{color:#aab4c5;font-size:14px;line-height:1.55}
-.panel{background:#151d30;border:1px solid #29344b;border-radius:16px;padding:14px;margin:14px 0}
-video{width:100%;max-height:55vh;object-fit:contain;background:#05070c;border-radius:12px}
-button,select{font:inherit;border-radius:12px;padding:12px 14px;border:1px solid #3b4964;background:#24314a;color:white}
-button.primary{background:#2563eb;border-color:#2563eb;font-weight:700}
-button:disabled{opacity:.45}
-.controls{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
-.status{white-space:pre-wrap;line-height:1.6;font-size:14px;color:#d3dbea}
-.metric{font-size:19px;font-weight:700}.muted{color:#9aa8bd;font-size:12px}
-.warning{color:#fbbf24}.good{color:#86efac}
-label{display:block;margin:8px 0;color:#cbd5e1;font-size:14px}
-a{color:#93c5fd;word-break:break-all}
-</style>
-</head>
-<body>
-<main>
-<h1>原生高分辨率 · PNG 无损保存</h1>
-<p class="sub">优先使用设备的原生拍照接口。不会把小图插值放大，也不会把输出尺寸冒充成真实细节。PNG 保存的是相机照片解码后的像素，不代表传感器 RAW。</p>
-
-<section class="panel">
-  <video id="preview" autoplay playsinline muted></video>
-  <div class="controls">
-    <button id="start" class="primary">启动摄像头</button>
-    <button id="stop" disabled>关闭摄像头</button>
-  </div>
-  <div id="capability" class="status" style="margin-top:12px">尚未读取设备能力。</div>
-</section>
-
-<section class="panel">
-  <label for="count">连拍张数（逐张原生拍摄）</label>
-  <select id="count">
-    <option value="1">1 张</option><option value="3">3 张</option>
-    <option value="5" selected>5 张</option><option value="8">8 张</option>
-  </select>
-  <p class="muted">多张拍摄用于挑选清晰度最高的一张，不做简单平均，避免运动造成重影。此版本不会声称多帧融合已创造额外真实分辨率。</p>
-  <div class="controls">
-    <button id="shoot" class="primary" disabled>原生拍照并保存 PNG</button>
-  </div>
-  <div id="result" class="status" style="margin-top:12px">等待拍摄。</div>
-</section>
-
-<section class="panel">
-  <div class="metric" id="resolution">实际照片分辨率：未知</div>
-  <div class="muted" id="filesize">文件大小：未知</div>
-  <p class="sub warning">重要：网页能否调用原生高像素拍照，取决于浏览器、手机系统和摄像头驱动。若接口不可用，会提示原因；不会退回视频截图后伪称原生高像素。</p>
-</section>
-</main>
-<script>
-const $ = id => document.getElementById(id);
-let stream = null, track = null, imageCapture = null, lastUrl = null;
-const preview = $('preview');
-
-function setStatus(id, text){ $(id).textContent = text; }
-function megapixels(w,h){ return (w*h/1e6).toFixed(2); }
-
-async function startCamera(){
-  try{
-    if(!navigator.mediaDevices?.getUserMedia) throw new Error('当前浏览器不支持摄像头访问。请使用 HTTPS 页面或 localhost。');
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio:false,
-      video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}}
-    });
-    preview.srcObject = stream;
-    track = stream.getVideoTracks()[0];
-    const caps = track.getCapabilities ? track.getCapabilities() : {};
-    let lines = ['摄像头预览已启动。'];
-    if(caps.width) lines.push(`视频流支持宽度范围：${caps.width.min}–${caps.width.max}`);
-    if(caps.height) lines.push(`视频流支持高度范围：${caps.height.min}–${caps.height.max}`);
-    if('ImageCapture' in window){
-      imageCapture = new ImageCapture(track);
-      try{
-        const photo = await imageCapture.getPhotoCapabilities();
-        lines.push('原生拍照接口：可用');
-        if(photo.imageWidth) lines.push(`原生照片宽度范围：${photo.imageWidth.min}–${photo.imageWidth.max}`);
-        if(photo.imageHeight) lines.push(`原生照片高度范围：${photo.imageHeight.min}–${photo.imageHeight.max}`);
-      }catch(e){ lines.push('原生拍照能力读取失败：'+e.message); }
-    }else{
-      imageCapture = null;
-      lines.push('原生拍照接口 ImageCapture：当前浏览器不支持');
-    }
-    setStatus('capability',lines.join('\n'));
-    $('start').disabled=true; $('stop').disabled=false; $('shoot').disabled=false;
-  }catch(e){
-    setStatus('capability','启动失败：'+e.message+'\n请检查浏览器摄像头权限，并通过 HTTPS 打开页面。');
-  }
-}
-function stopCamera(){
-  if(stream) stream.getTracks().forEach(t=>t.stop());
-  stream=null;track=null;imageCapture=null;preview.srcObject=null;
-  $('start').disabled=false;$('stop').disabled=true;$('shoot').disabled=true;
-  setStatus('capability','摄像头已关闭。');
-}
-function sharpnessScore(imageData){
-  const {data,width,height}=imageData;
-  const step=Math.max(1,Math.floor(Math.min(width,height)/500));
-  let sum=0,sum2=0,n=0;
-  const gray=(x,y)=>{
-    const i=(y*width+x)*4;
-    return .299*data[i]+.587*data[i+1]+.114*data[i+2];
-  };
-  for(let y=step;y<height-step;y+=step){
-    for(let x=step;x<width-step;x+=step){
-      const c=gray(x,y)*4-gray(x-step,y)-gray(x+step,y)-gray(x,y-step)-gray(x,y+step);
-      sum+=c;sum2+=c*c;n++;
-    }
-  }
-  return n ? sum2/n-(sum/n)**2 : 0;
-}
-async function blobToPng(blob){
-  const bitmap=await createImageBitmap(blob);
-  const canvas=document.createElement('canvas');
-  canvas.width=bitmap.width;canvas.height=bitmap.height;
-  const ctx=canvas.getContext('2d',{alpha:false});
-  ctx.drawImage(bitmap,0,0);
-  bitmap.close?.();
-  const png=await new Promise((resolve,reject)=>{
-    canvas.toBlob(b=>b?resolve(b):reject(new Error('PNG 编码失败')), 'image/png');
-  });
-  return {blob:png,width:canvas.width,height:canvas.height};
-}
-async function shoot(){
-  if(!imageCapture){
-    setStatus('result','无法进行原生高分辨率拍照：当前浏览器没有 ImageCapture.takePhoto() 支持。\n为避免虚报像素，本程序不会用预览视频截图替代。');
-    return;
-  }
-  $('shoot').disabled=true;
-  const total=Number($('count').value);
-  let best=null, logs=[];
-  try{
-    for(let i=0;i<total;i++){
-      setStatus('result',`正在原生拍摄：${i+1}/${total}…`);
-      const photoBlob=await imageCapture.takePhoto();
-      const decoded=await createImageBitmap(photoBlob);
-      const w=decoded.width,h=decoded.height;
-      const c=document.createElement('canvas');c.width=w;c.height=h;
-      const cx=c.getContext('2d',{willReadFrequently:true,alpha:false});
-      cx.drawImage(decoded,0,0);decoded.close?.();
-      const sampleW=Math.min(1000,w),sampleH=Math.max(1,Math.round(h*sampleW/w));
-      const sample=document.createElement('canvas');sample.width=sampleW;sample.height=sampleH;
-      const sx=sample.getContext('2d',{willReadFrequently:true});
-      sx.drawImage(c,0,0,sampleW,sampleH);
-      const score=sharpnessScore(sx.getImageData(0,0,sampleW,sampleH));
-      logs.push({w,h,score,blob:photoBlob});
-      if(!best || score>best.score) best={w,h,score,blob:photoBlob};
-      await new Promise(r=>setTimeout(r,180));
-    }
-    const converted=await blobToPng(best.blob);
-    const url=URL.createObjectURL(converted.blob);
-    if(lastUrl) URL.revokeObjectURL(lastUrl);
-    lastUrl=url;
-    const a=document.createElement('a');
-    a.href=url;a.download=`native_${best.w}x${best.h}_${Date.now()}.png`;
-    document.body.appendChild(a);a.click();a.remove();
-    const mp=megapixels(best.w,best.h);
-    $('resolution').textContent=`实际照片分辨率：${best.w} × ${best.h}（${mp} MP）`;
-    $('filesize').textContent=`PNG 文件大小：${(converted.blob.size/1024/1024).toFixed(2)} MB`;
-    const genuine=best.w*best.h>=100000000;
-    setStatus('result',
-      `完成：从 ${total} 张原生照片中选出清晰度评分最高的一张。\n`+
-      `照片像素：${best.w} × ${best.h} = ${mp} MP\n`+
-      `保存格式：PNG（无损编码）\n`+
-      (genuine?'设备输出达到 1 亿像素尺寸。':'设备本次原生照片未达到 1 亿像素；没有进行插值扩图。')+
-      `\n注意：PNG 无损指保存过程不再进行有损压缩；若相机原始照片本身为 JPEG，原始传感器信息已在相机编码阶段处理。`);
-  }catch(e){
-    setStatus('result','拍摄失败：'+e.message+'\n可能是设备/浏览器不支持原生拍照，或相机正被其他程序占用。');
-  }finally{$('shoot').disabled=false;}
-}
-$('start').addEventListener('click',startCamera);
-$('stop').addEventListener('click',stopCamera);
-$('shoot').addEventListener('click',shoot);
-window.addEventListener('pagehide',stopCamera);
-</script>
-</body>
-</html>
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>龙川县佗城中学 · 校园鸟瞰三维示意图</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#dfeaf0;color:#19313c;font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif}#c{display:block;width:100%;height:100%;touch-action:none;cursor:grab}#c.dragging{cursor:grabbing}.panel{position:fixed;background:rgba(255,255,255,.88);backdrop-filter:blur(12px);box-shadow:0 10px 30px #173b5018;border:1px solid #dbe8ec;border-radius:16px}.title{left:16px;right:16px;top:14px;padding:14px 16px;pointer-events:none}.title h1{font-size:18px;margin:0 0 4px}.title p{font-size:12px;margin:0;line-height:1.55;color:#54707b}.badge{display:inline-block;padding:2px 7px;border-radius:999px;background:#e8f3ed;color:#237351;font-weight:700}.hint{left:16px;bottom:16px;padding:10px 12px;font-size:12px;color:#54707b;max-width:258px;line-height:1.6}.legend{right:16px;bottom:16px;padding:11px 12px;font-size:12px;line-height:1.8}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}.info{right:16px;top:86px;width:min(330px,calc(100vw - 32px));max-height:calc(100vh - 170px);overflow:auto;padding:16px}.info h2{font-size:16px;margin:0 0 8px}.info p{font-size:13px;line-height:1.72;margin:7px 0}.info small{color:#677f89}.tag{display:inline-block;border-radius:99px;padding:3px 8px;font-size:11px;font-weight:700}.fact{background:#e4f4eb;color:#237351}.map{background:#fff3d7;color:#9b6813}.model{background:#e9edf0;color:#65727b}.history{background:#ece6f8;color:#66519d}.source{font-size:11px;border-top:1px solid #e6eff1;padding-top:8px;margin-top:10px;color:#57717b;word-break:break-all}.btns{position:fixed;right:16px;top:calc(86px + 192px);display:flex;flex-direction:column;gap:8px}.btns button{border:1px solid #cfdfe5;border-radius:11px;background:#fff;padding:9px 11px;font-size:12px;color:#274852;box-shadow:0 5px 16px #14384d10}.btns button.active{background:#244e5c;color:white}#loading{position:fixed;inset:0;display:grid;place-items:center;background:#dfeaf0;z-index:10;color:#315762;font-size:14px}@media(max-width:600px){.title h1{font-size:16px}.info{top:auto;bottom:98px;right:10px;left:10px;width:auto;max-height:35vh;padding:13px}.btns{left:10px;right:auto;top:92px;flex-direction:row;flex-wrap:wrap;max-width:230px}.legend{left:10px;right:auto;bottom:10px}.hint{display:none}}</style></head><body><div id="loading">正在加载三维示意模型…</div><canvas id="c"></canvas><div class="panel title"><h1>龙川县佗城中学 · 校园鸟瞰三维示意图</h1><p><span class="badge">资料辅助示意</span> 不是实测数字孪生；建筑形态、数量、尺寸和真实布局均未经逐栋核实。共址园区设施不等于中学独有。</p></div><div class="panel info" id="info"><h2>先拖动旋转，滚轮 / 双指缩放</h2><p>本模型用公开资料确定学校身份、区位关系和共址背景；以抽象体块表达校园空间，避免把未知内容伪装成精确复原。</p><p><small>资料口径截至 2026-11-27。点击场景中的标记查看证据与边界。</small></p></div><div class="btns"><button id="all" class="active">全场景</button><button id="facts">仅事实层</button><button id="reset">复位视角</button></div><div class="panel legend"><div><i class="dot" style="background:#2a9c73"></i>已核实事实</div><div><i class="dot" style="background:#e6ad38"></i>地图 / 报道观察</div><div><i class="dot" style="background:#aeb9bf"></i>非实测体块</div><div><i class="dot" style="background:#8068bc"></i>历史 / 状态待核验</div></div><div class="panel hint">操作：拖动旋转 · 滚轮/双指缩放 · 右键或双指拖动平移 · 点击标记查看来源</div><script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script><script>
+const canvas=document.getElementById('c'), info=document.getElementById('info');
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0xdfeaf0); scene.fog=new THREE.Fog(0xdfeaf0,55,170);
+const camera=new THREE.PerspectiveCamera(45,innerWidth/innerHeight,.1,500);
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true}); renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.setSize(innerWidth,innerHeight); renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+const root=new THREE.Group(); scene.add(root);
+const raycaster=new THREE.Raycaster(), mouse=new THREE.Vector2(), pickables=[], layers={fact:[],map:[],model:[],history:[]};
+const mat=(color,opacity=1,rough=.75)=>new THREE.MeshStandardMaterial({color,transparent:opacity<1,opacity,roughness:rough,metalness:0});
+function box(w,h,d,x,y,z,m,ry=0){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);o.rotation.y=ry;o.castShadow=o.receiveShadow=true;root.add(o);return o}
+function label(text,x,y,z,color='#244e5c',w=150){const cv=document.createElement('canvas');cv.width=512;cv.height=128;const g=cv.getContext('2d');g.fillStyle='rgba(255,255,255,.9)';g.strokeStyle=color;g.lineWidth=4;g.beginPath();g.roundRect(8,8,496,112,22);g.fill();g.stroke();g.fillStyle=color;g.font='bold 34px system-ui,Microsoft YaHei';g.textAlign='center';g.textBaseline='middle';g.fillText(text,256,64);const t=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv),transparent:true,depthTest:false}));t.position.set(x,y,z);t.scale.set(w,37.5,1);root.add(t);return t}
+function marker(id,name,cat,x,y,z,summary,sources,note){const colors={fact:0x2a9c73,map:0xe6ad38,model:0x85929a,history:0x8068bc};const g=new THREE.Group();g.position.set(x,y,z);const m=new THREE.Mesh(new THREE.SphereGeometry(.55,18,12),new THREE.MeshStandardMaterial({color:colors[cat],emissive:colors[cat],emissiveIntensity:.16}));const ring=new THREE.Mesh(new THREE.TorusGeometry(.9,.055,8,32),new THREE.MeshBasicMaterial({color:colors[cat]}));ring.rotation.x=Math.PI/2;g.add(m,ring);root.add(g);pickables.push(m);layers[cat].push(g);m.userData={id,name,cat,summary,sources,note};label(name,x,y+1.7,z,'#'+colors[cat].toString(16).padStart(6,'0'),Math.max(90,name.length*14));return g}
+// Terrain and illustrative campus masses
+const ground=new THREE.Mesh(new THREE.CircleGeometry(64,64),mat(0xd8e6db,1,.9));ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;root.add(ground);
+const base=new THREE.Mesh(new THREE.BoxGeometry(38,.25,28),mat(0xc9d9d0,.95,.9));base.position.y=.05;base.receiveShadow=true;root.add(base);
+const gray=mat(0xaeb9bf,.84,.8), roof=mat(0x8fa5ac,.9,.75), glass=mat(0xd4e5e7,.58,.35);
+[[-11,1.7,-8,10,3.4,7,0],[-11,1.4,3,9,2.8,5,0],[2,1.9,-8,11,3.8,7,0],[3,1.5,0,9,3,6,.15],[15,1.2,-5,6,2.4,5,.2],[-1,1.1,11,13,2.2,4,0]].forEach(a=>{const b=box(a[2],a[4],a[5],a[0],a[1],a[3],gray,a[6]);const r=box(a[2]*.85,.25,a[5]*.75,a[0],a[1]+a[4]/2+.13,a[3],roof,a[6]);r.material.transparent=true;layers.model.push(b,r);});
+const walk=box(31,.06,2.5,0,.18,7,mat(0xf0eee5,.88,.95));layers.model.push(walk);
+const court=box(14,.07,9,2,.19,16,mat(0xc7b99b,.72,.95));layers.model.push(court);
+for(let i=0;i<24;i++){const x=-24+Math.random()*48,z=-17+Math.random()*34;if(Math.abs(x)<20&&Math.abs(z)<14)continue;const h=1.3+Math.random()*2;const trunk=box(.25,h,.25,x,h/2,z,mat(0x7c8b72,.8,.9));const crown=new THREE.Mesh(new THREE.SphereGeometry(.8+Math.random()*.5,10,8),mat(0x668e70,.78,.85));crown.position.set(x,h+.55,z);crown.castShadow=true;root.add(trunk,crown);layers.model.push(trunk,crown)}
+function road(points,w,color){const shape=new THREE.Shape();shape.moveTo(points[0][0],points[0][1]);points.slice(1).forEach(p=>shape.lineTo(p[0],p[1]));const geo=new THREE.ShapeGeometry(shape);const line=new THREE.Mesh(geo,mat(color,.9,.95));line.rotation.x=-Math.PI/2;line.position.y=.15;root.add(line);return line}
+layers.model.push(road([[-38,-10],[38,-10],[38,10],[-38,10],[-38,-10]],1.3,0xe8e6dc));
+layers.model.push(road([[-27,22],[30,22],[30,29],[-27,29],[-27,22]],1.2,0xe3dfd4));
+const gateArea=new THREE.Mesh(new THREE.RingGeometry(1.2,2.2,32),new THREE.MeshBasicMaterial({color:0xe6ad38,transparent:true,opacity:.45,side:THREE.DoubleSide}));gateArea.rotation.x=-Math.PI/2;gateArea.position.set(21,.25,15);root.add(gateArea);layers.map.push(gateArea);
+const park=new THREE.Mesh(new THREE.BoxGeometry(8,.08,4),mat(0xffe1a3,.35,.9));park.position.set(27,.22,23);root.add(park);layers.map.push(park);
+label('示意灰模：未核实楼栋与布局',0,6.5,-15,'#74828a',230);
+label('非实测路网 · 仅作连接示意',-5,3,22,'#74828a',190);
+// markers
+marker('gate','东南门（地图标注）','map',21,2,15,'地图将此处标为学校东南门。仅表达方位和对外接口，未核实门楼形制、主次等级及权属边界。',[{t:'腾讯地图检索（2026-11-27）',u:'https://map.qq.com/'}],'金色范围不是实测校门轮廓。');
+marker('park','南侧交通服务区','map',27,2,23,'地图标注学校南侧附近有接送车专用地上停车场。边界、容量、产权和公众使用规则均未核实。',[{t:'腾讯地图检索（2026-11-27）',u:'https://map.qq.com/'}],'仅作为交通关系提示。');
+marker('school','龙川县佗城中学','fact',0,8,0,'公办初中；2026年预算公开口径为在校学生782人，全部为初中生。地图定位在龙川县佗城镇灵江路一带。',[{t:'2026年龙川县佗城中学部门预算',u:'https://www.longchuan.gov.cn/hylcjyj/attachment/0/114/114176/694047.pdf'},{t:'腾讯地图检索',u:'https://map.qq.com/'}],'学校身份与学生数据已核实；模型中的建筑位置不是实测结果。');
+marker('share','中学—小学共址园区','fact',-16,5,2,'2015年9月，佗城镇中心小学搬入佗城中学校区。公开资料未披露两校各自边界、楼栋分配、设施使用时段或产权。',[{t:'河源日报：因地制宜传承赵佗文化（2021-07-15）',u:'https://epaper.hyrbnews.cn/html/2021-07/15/content_94922_13640437.htm'},{t:'河源新闻网（2020-11-19）',u:'http://www.heyuanxw.com/2020/lcnews_1119/67590.html'}],'因此，本图不把整片园区或所有设施归为中学独有。');
+marker('culture','文化长廊 / 古邑书吧','map',-7,4.5,15,'报道可确认共址园区存在文化长廊和“古邑书吧”，但缺少可复核坐标，也无法确认中学权属、长度、层数及确切连接关系。',[{t:'河源日报数字报（2021-07-15）',u:'https://epaper.hyrbnews.cn/html/2021-07/15/content_94922_13640437.htm'}],'紫色虚线为存在性提示，不表示此处即真实位置。'});
+marker('football','校园足球活动主题','fact',5,4,20,'学校列入2018年度全国青少年校园足球特色学校名单，并开展足球赛活动。这支持体育活动事实，不能推导球场数量、尺寸或当前状态。',[{t:'南方+：教育部认定名单（2019-10-23）',u:'https://static.nfapp.southcn.com/content/201910/23/c2736999.html'},{t:'南方+：佗城中学校园足球赛（2020-11-23）',u:'https://static.nfapp.southcn.com/content/202011/23/c4332193.html'}],'未绘制标准跑道或精确球场。');
+marker('pending','2024建设 / 调研事项','history',13,4.5,-15,'2024年调研涉及综合运动场、人车分流、校道沥青化、篮球场改造、劳动实践基地及拟建学生宿舍选址。竣工、投用、位置和规模均待核实。',[{t:'龙川县佗城中学调研信息（2024-12-21）',u:'http://mp.weixin.qq.com/s?__biz=Mzg4MTczNzA3Mw==&mid=2247484911&idx=1&sn=2cf83dec811e4e01df67704a7e9fafe4'}],'不将其作为已建成设施渲染。'});
+const timeline=[['1913','龙川县立中学在佗城办学'],['1956','留在佗城的初中部改为佗城中学'],['2015','中心小学搬入共址校区'],['2026','公开预算：初中在校生782人']];
+const tl=new THREE.Group();tl.position.set(-28,3,-24);timeline.forEach((r,i)=>{const b=box(8,.5,1.8,0,0,i*2.4,mat(0xffffff,.88,.8));const tx=label(r[0]+'  '+r[1],0,1,i*2.4,'#66519d',270);tx.scale.multiplyScalar(.75);tl.add(b,tx)});root.add(tl);layers.history.push(tl);
+// Lights
+const sun=new THREE.DirectionalLight(0xfff5df,2.2);sun.position.set(-18,32,22);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-55,right:55,top:55,bottom:-55,near:1,far:100});scene.add(sun);scene.add(new THREE.AmbientLight(0xc9dde8,1.4));
+let target=new THREE.Vector3(0,0,0), spherical=new THREE.Spherical(65,THREE.MathUtils.degToRad(58),THREE.MathUtils.degToRad(36)), goal=spherical.clone(), pan=new THREE.Vector3(), panGoal=new THREE.Vector3(), dragging=false, mode=0, last={x:0,y:0};
+function updateCamera(){camera.position.setFromSpherical(goal).add(panGoal);camera.lookAt(panGoal)}
+updateCamera();
+canvas.addEventListener('pointerdown',e=>{dragging=true;mode=e.button===2||e.ctrlKey?1:0;last={x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);canvas.classList.add('dragging')});
+canvas.addEventListener('pointermove',e=>{if(!dragging)return;const dx=e.clientX-last.x,dy=e.clientY-last.y;last={x:e.clientX,y:e.clientY};if(mode===0){goal.theta-=dx*.005;goal.phi=Math.max(.25,Math.min(1.25,goal.phi-dy*.005))}else{const right=new THREE.Vector3().setFromMatrixColumn(camera.matrix,0), up=new THREE.Vector3().setFromMatrixColumn(camera.matrix,1);panGoal.addScaledVector(right,-dx*.045).addScaledVector(up,dy*.045);panGoal.x=Math.max(-38,Math.min(38,panGoal.x));panGoal.z=Math.max(-30,Math.min(30,panGoal.z))}});
+canvas.addEventListener('pointerup',()=>dragging=false);canvas.addEventListener('contextmenu',e=>e.preventDefault());
+canvas.addEventListener('wheel',e=>{e.preventDefault();goal.radius=Math.max(22,Math.min(105,goal.radius*(1+e.deltaY*.001)));},{passive:false});
+canvas.addEventListener('click',e=>{mouse.x=e.clientX/innerWidth*2-1;mouse.y=-(e.clientY/innerHeight)*2+1;raycaster.setFromCamera(mouse,camera);const hit=raycaster.intersectObjects(pickables)[0];if(!hit)return;const d=hit.object.userData;const cats={fact:['已核实事实','fact'],map:['地图/观察','map'],model:['非实测示意','model'],history:['历史/待核验','history']};info.innerHTML=`<h2>${d.name}</h2><span class="tag ${cats[d.cat][1]}">${cats[d.cat][0]}</span><p>${d.summary}</p><p><b>阅读边界：</b>${d.note}</p>${d.sources.map(s=>`<div class="source">来源：${s.t}<br><a href="${s.u}" target="_blank">${s.u}</a></div>`).join('')}`;info.scrollTop=0});
+function setMode(v){document.querySelectorAll('.btns button').forEach(b=>b.classList.toggle('active',b.id===v));Object.values(layers).flat().forEach(o=>o.visible=true);if(v==='facts'){layers.map.forEach(o=>o.visible=false);layers.model.forEach(o=>o.visible=false);layers.history.forEach(o=>o.visible=false)}}
+all.onclick=()=>setMode('all');facts.onclick=()=>setMode('facts');reset.onclick=()=>{goal=new THREE.Spherical(65,THREE.MathUtils.degToRad(58),THREE.MathUtils.degToRad(36));panGoal.set(0,0,0)};
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+function animate(t){requestAnimationFrame(animate);spherical.radius+=(goal.radius-spherical.radius)*.08;spherical.theta+=(goal.theta-spherical.theta)*.1;spherical.phi+=(goal.phi-spherical.phi)*.1;pan.lerp(panGoal,.12);camera.position.setFromSpherical(spherical).add(pan);camera.lookAt(pan);pickables.forEach((o,i)=>o.parent.children[1].rotation.z=t*.001+i);renderer.render(scene,camera)}requestAnimationFrame(animate);setTimeout(()=>document.getElementById('loading').style.display='none',400);
+</script></body></html>
